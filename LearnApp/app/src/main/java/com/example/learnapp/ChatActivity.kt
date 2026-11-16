@@ -3,9 +3,7 @@ package com.example.learnapp
 import android.content.Intent
 import android.view.GestureDetector
 import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
-import android.view.ViewConfiguration
 import android.widget.ImageView
 import android.widget.PopupMenu
 import android.widget.TextView
@@ -25,7 +23,7 @@ class ChatActivity : AppCompatActivity() {
     private var currentQid: String? = null
     private val queue = ArrayDeque<String>()
     private var botAvatarRes = R.drawable.avatar_1   // 当前 bot 头像
-    private var questionMsgPos = -1                  // 上一条"题目"气泡在 msgs 里的位置（双击定位）
+    private var answerMsgPos = -1                    // 当前"答案"气泡在 msgs 里的位置（双击进入下一题）
 
     // 消息类型
     data class Msg(
@@ -142,7 +140,6 @@ class ChatActivity : AppCompatActivity() {
             q.optionsHtml.forEach { append("<br>$it") }
         }
         msgs.add(Msg(KIND_BOT_Q, html = html, qid = id, botAvatar = botAvatarRes))
-        questionMsgPos = msgs.size - 1
         adapter.notifyItemInserted(msgs.size - 1)
         // 新题目顶部对齐，便于从上往下阅读
         rv.post { rv.scrollToPosition(msgs.size - 1) }
@@ -153,82 +150,31 @@ class ChatActivity : AppCompatActivity() {
         val q = session.questions.firstOrNull { it.id == id } ?: return
         val html = "<b>【答案】</b>${q.answerHtml}<br><b>【解析】</b>${q.explanationHtml}"
         msgs.add(Msg(KIND_BOT_A, html = html, botAvatar = botAvatarRes))
+        answerMsgPos = msgs.size - 1
         adapter.notifyItemInserted(msgs.size - 1); scrollEnd()
     }
 
     private fun scrollEnd() = rv.post { rv.smoothScrollToPosition(msgs.size - 1) }
 
     /**
-     * 题目气泡手势：双击出答案；上滑（位移或快速甩动）→ 归档并进入下一题；
-     * 下滑交还列表正常滚动。
-     * 关键：DOWN 时申请父级不拦截（RecyclerView），否则垂直滑动会被列表
-     * 拦截并给气泡发 ACTION_CANCEL，onFling 永远收不到完整手势。
+     * 气泡双击手势：双击触发 action，仅当 isActive()（气泡仍属于当前题目/答案）时生效，
+     * 避免气泡复用后旧监听器误触。
      */
-    private inner class NextQuestionGesture(private val anchor: View) : View.OnTouchListener {
+    private inner class DoubleTapGesture(
+        private val isActive: () -> Boolean,
+        private val action: () -> Unit
+    ) : View.OnTouchListener {
         private val detector = GestureDetector(this@ChatActivity,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    showAnswer(); return true
+                    if (isActive()) action()
+                    return true
                 }
             })
-        private val slop = ViewConfiguration.get(this@ChatActivity).scaledTouchSlop
-        private val triggerPx = 96 * resources.displayMetrics.density   // 上滑触发距离
-        private val maxPx = triggerPx * 1.6f
-        private var tracker: VelocityTracker? = null
-        private var downY = 0f
-        private var decided = false
-        private var draggingUp = false
-        private var offset = 0f
 
         override fun onTouch(v: View, ev: MotionEvent): Boolean {
             detector.onTouchEvent(ev)
-            val parent = anchor.parent
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    tracker?.recycle()
-                    tracker = VelocityTracker.obtain()
-                    tracker?.addMovement(ev)
-                    downY = ev.y; decided = false; draggingUp = false; offset = 0f
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    tracker?.addMovement(ev)
-                    val dy = ev.y - downY
-                    if (!decided) {
-                        if (dy > slop) {              // 向下拖 → 让列表正常滚动
-                            decided = true
-                            parent?.requestDisallowInterceptTouchEvent(false)
-                            return true
-                        }
-                        if (-dy > slop) { decided = true; draggingUp = true }
-                    }
-                    if (draggingUp) {
-                        offset = dy.coerceAtMost(0f).coerceAtLeast(-maxPx)
-                        anchor.translationY = offset
-                        anchor.alpha = 1f + offset / maxPx * 0.6f
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    tracker?.addMovement(ev)
-                    tracker?.computeCurrentVelocity(1000)
-                    val vy = tracker?.yVelocity ?: 0f
-                    val hit = draggingUp &&
-                        (-offset >= triggerPx || (vy < -1800f && -offset > slop))
-                    tracker?.recycle(); tracker = null
-                    springBack()
-                    if (hit) markDone()
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    tracker?.recycle(); tracker = null
-                    springBack()
-                }
-            }
             return true
-        }
-
-        private fun springBack() {
-            anchor.animate().translationY(0f).alpha(1f).setDuration(150).start()
-            draggingUp = false
         }
     }
 
@@ -281,17 +227,17 @@ class ChatActivity : AppCompatActivity() {
                     h.avatar.setImageResource(m.botAvatar)
                     if (m.html != null) HtmlRender.render(this@ChatActivity, m.html, session.dir, h.tv)
                     else h.tv.text = m.text
-                    // 双击 bot 题目 → 出答案；上滑 → 归档并进入下一题
-                    if (m.kind == KIND_BOT_Q && m.qid == currentQid) {
-                        h.root.translationY = 0f; h.root.alpha = 1f
-                        val g = NextQuestionGesture(h.root)
-                        // 同时挂在 tv（正文）和 root（气泡 padding 区）
-                        h.tv.setOnTouchListener(g)
-                        h.root.setOnTouchListener(g)
-                    } else {
-                        h.tv.setOnTouchListener(null)
-                        h.root.setOnTouchListener(null)
+                    // 双击题目 → 出答案；双击答案 → 归档并进入下一题
+                    val g = when {
+                        m.kind == KIND_BOT_Q && m.qid == currentQid ->
+                            DoubleTapGesture({ m.qid == currentQid }) { showAnswer() }
+                        m.kind == KIND_BOT_A && pos == answerMsgPos ->
+                            DoubleTapGesture({ msgs.getOrNull(answerMsgPos) === m }) { markDone() }
+                        else -> null
                     }
+                    // 同时挂在 tv（正文）和 root（气泡 padding 区）
+                    h.tv.setOnTouchListener(g)
+                    h.root.setOnTouchListener(g)
                 }
                 is UserVH -> {
                     h.avatar.setImageResource(R.drawable.my_avatar)
