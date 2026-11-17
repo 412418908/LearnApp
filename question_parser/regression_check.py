@@ -15,6 +15,13 @@ def load(p):
     return [json.loads(l) for l in open(p, encoding='utf-8') if l.strip()]
 
 
+def _png_is_rgb(p):
+    """IHDR color type == 2（真彩无 alpha）。"""
+    with open(p, 'rb') as f:
+        head = f.read(26)
+    return head[:8] == b'\x89PNG\r\n\x1a\n' and head[25] == 2
+
+
 def main():
     allq = load('build/questions.jsonl')
     phy = [q for q in allq if '2026年11月9日' in q['source_doc']]
@@ -37,6 +44,10 @@ def main():
         for img in q['images']:
             if img['src']:
                 assert (Path('build') / img['src']).exists(), ('图片悬空', img['src'])
+
+    bad = [p.name for p in Path('build/assets').glob('*.png')
+           if not _png_is_rgb(p)]
+    assert not bad, ('PNG 不是 RGB(colortype=2)，alpha 没压平', bad)
 
     by_num = {q['number']: q for q in bio}
     assert sum(1 for q in bio if q['type'] == 'multi_choice') == 13, '多选题型判定变了'

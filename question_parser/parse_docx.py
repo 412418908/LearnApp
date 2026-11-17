@@ -149,9 +149,12 @@ class AssetStore:
         self.cfg = cfg
         self.converter = None
         self.formula_hits = {}   # hash -> dict(源文件, 尺寸, 出现次数)
+        self.raw_cache = {}      # 原始内容 hash -> rel（出现级去重，规范化之后才算落盘 key）
         if cfg.get('formula_convert', True):
             self.converter = shutil.which('magick') or shutil.which('convert')
         self.wmf_failed = 0
+        self.rgb_converted = 0   # 非 RGB 位图被压平成 RGB 的张数
+        self.rgb_failed = 0      # 想压平但失败的张数（缺 Pillow 等）
 
     def _convert_wmf(self, data, key):
         if not self.converter:
@@ -171,24 +174,61 @@ class AssetStore:
         self.wmf_failed += 1
         return None
 
+    def _flatten_rgb(self, data):
+        """非 RGB 位图统一压平成 RGB（去 alpha/调色板/灰度，alpha 合成到白底）。
+
+        返回 (data, action)，action ∈ {'noop', 'converted', 'failed'}：
+        已是 RGB 保持原字节不动；缺 Pillow 或解码失败时返回原样 + failed。
+        """
+        try:
+            from PIL import Image
+            import io
+        except ImportError:
+            return data, 'failed'
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            if im.mode == 'RGB':
+                return data, 'noop'
+            if im.mode in ('RGBA', 'LA') or (im.mode == 'P' and 'transparency' in im.info):
+                im = im.convert('RGBA')
+                bg = Image.new('RGB', im.size, (255, 255, 255))
+                bg.paste(im, mask=im.getchannel('A'))
+                im = bg
+            else:
+                im = im.convert('RGB')
+            buf = io.BytesIO()
+            im.save(buf, format='PNG', optimize=True)
+            return buf.getvalue(), 'converted'
+        except Exception:
+            return data, 'failed'
+
     def store(self, data, ext, kind, meta=None):
-        key = hashlib.sha256(data).hexdigest()[:20]
-        if key in self.cache:
-            if kind == 'formula' and key in self.formula_hits:
-                self.formula_hits[key]['occurrences'] += 1
-            return self.cache[key]
+        raw_key = hashlib.sha256(data).hexdigest()[:20]
+        if raw_key in self.raw_cache:
+            if kind == 'formula' and raw_key in self.formula_hits:
+                self.formula_hits[raw_key]['occurrences'] += 1
+            return self.raw_cache[raw_key]
         ext = ext.lower()
         note = None
         if kind == 'formula' and ext in ('.wmf', '.emf'):
-            cached = self.dir / (key + '.png')
+            cached = self.dir / (raw_key + '.png')
             if cached.exists():          # 重复跑 / 批量跑时直接复用，不再启动转换器
                 data, ext = cached.read_bytes(), '.png'
             else:
-                png = self._convert_wmf(data, key)
+                png = self._convert_wmf(data, raw_key)
                 if png:
+                    cached.write_bytes(png)   # 转换缓存仍按 WMF 原始内容 hash 命名
                     data, ext = png, '.png'
                 else:
                     note = 'WMF 未转换，App 端需自行渲染或跑一次批量转换'
+        if ext == '.png':
+            data, action = self._flatten_rgb(data)
+            if action == 'converted':
+                self.rgb_converted += 1
+            elif action == 'failed':
+                self.rgb_failed += 1
+                note = note or '位图压平 RGB 失败（缺 Pillow？），保留原样'
         if self.cfg.get('webp') and ext in ('.png', '.jpg', '.jpeg'):
             try:
                 from PIL import Image
@@ -199,12 +239,14 @@ class AssetStore:
                 data, ext = buf.getvalue(), '.webp'
             except Exception:
                 pass
+        key = hashlib.sha256(data).hexdigest()[:20]   # 落盘文件名 = 最终内容 hash
         name = key + ext
         (self.dir / name).write_bytes(data)
         rel = 'assets/' + name
         self.cache[key] = rel
+        self.raw_cache[raw_key] = rel
         if kind == 'formula':
-            self.formula_hits[key] = {
+            self.formula_hits[raw_key] = {
                 'src': rel, 'original_ext': ext if not note else '.wmf',
                 'w_pt': (meta or {}).get('w_pt'),
                 'h_pt': (meta or {}).get('h_pt'),
@@ -924,6 +966,8 @@ def write_outputs(build_dir, all_questions, doc_stats, store, cfg):
         'assets_bytes': total_assets,
         'formula_images_unique': len(store.formula_hits),
         'wmf_convert_failed': store.wmf_failed,
+        'rgb_flattened': store.rgb_converted,
+        'rgb_flatten_failed': store.rgb_failed,
         'low_confidence': len(review),
         'documents_detail': doc_stats,
     }
