@@ -20,6 +20,12 @@ import kotlin.concurrent.thread
 /** 支持的图片后缀 */
 private val SUPPORTED_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif")
 
+/** 公式图（class=q-formula）笔画颜色 */
+private const val FORMULA_COLOR = 0xFF333333.toInt()
+
+/** 公式图显示缩放（相对解码位图尺寸） */
+private const val FORMULA_SCALE = 0.4f
+
 /** 决定图片磁盘路径（兼容多种 zip 结构） */
 private fun resolveImageFile(sessionDir: File, src: String): File? {
     val clean = src.trim().removePrefix("./").removePrefix("/")
@@ -132,15 +138,11 @@ object HtmlRender {
                             if (it !== bmp) bmp.recycle()
                         }
                     } else bmp
-                    // 把 60% 透明度烘焙进位图像素：
-                    // 直接给 Drawable 设 alpha 在部分机型与 ImageSpan 组合会渲染成空白
-                    val faded = Bitmap.createBitmap(
-                        finalBmp.width, finalBmp.height, Bitmap.Config.ARGB_8888)
-                    android.graphics.Canvas(faded).drawBitmap(
-                        finalBmp, 0f, 0f, android.graphics.Paint().apply { alpha = 153 })
-                    if (faded !== finalBmp) finalBmp.recycle()
-                    val d = android.graphics.drawable.BitmapDrawable(ctx.resources, faded).apply {
-                        setBounds(0, 0, faded.width, faded.height)
+                    // 公式图：着色 #333 + 缩到 40%；普通图：维持 60% 透明度
+                    val out = if (m.value.contains("q-formula")) tintFormulaBitmap(finalBmp)
+                              else fadeBitmap(finalBmp)
+                    val d = android.graphics.drawable.BitmapDrawable(ctx.resources, out).apply {
+                        setBounds(0, 0, out.width, out.height)
                     }
                     sb.setSpan(ImageSpan(d, ImageSpan.ALIGN_CENTER),
                         start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -161,6 +163,36 @@ object HtmlRender {
         if (errCount > 0 || okCount > 0)
             Log.d(TAG, "buildRich: ok=$okCount err=$errCount")
         return sb
+    }
+
+    /** 普通图片：60% 透明度烘焙进像素（Drawable.alpha 与 ImageSpan 组合在部分机型会渲染成空白，勿用） */
+    private fun fadeBitmap(src: Bitmap): Bitmap {
+        val faded = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(faded).drawBitmap(
+            src, 0f, 0f, android.graphics.Paint().apply { alpha = 153 })
+        if (faded !== src) src.recycle()
+        return faded
+    }
+
+    /** 公式图：亮度转透明度（黑笔画→不透明 FORMULA_COLOR，白底→全透明，边缘平滑过渡），
+     *  先原分辨率着色再缩到 FORMULA_SCALE，保证缩小后边缘质量 */
+    private fun tintFormulaBitmap(src: Bitmap): Bitmap {
+        val cm = android.graphics.ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, android.graphics.Color.red(FORMULA_COLOR).toFloat(),
+            0f, 0f, 0f, 0f, android.graphics.Color.green(FORMULA_COLOR).toFloat(),
+            0f, 0f, 0f, 0f, android.graphics.Color.blue(FORMULA_COLOR).toFloat(),
+            -0.2126f, -0.7152f, -0.0722f, 0f, 255f))
+        val tinted = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(tinted).drawBitmap(
+            src, 0f, 0f, android.graphics.Paint().apply {
+                colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+            })
+        if (tinted !== src) src.recycle()
+        val w = (tinted.width * FORMULA_SCALE).toInt().coerceAtLeast(1)
+        val h = (tinted.height * FORMULA_SCALE).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(tinted, w, h, true)
+        if (scaled !== tinted) tinted.recycle()
+        return scaled
     }
 
     private fun loadScaled(file: File, maxW: Int): Bitmap? {
