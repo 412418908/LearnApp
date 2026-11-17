@@ -151,28 +151,68 @@ class AssetStore:
         self.formula_hits = {}   # hash -> dict(源文件, 尺寸, 出现次数)
         self.raw_cache = {}      # 原始内容 hash -> rel（出现级去重，规范化之后才算落盘 key）
         if cfg.get('formula_convert', True):
-            self.converter = shutil.which('magick') or shutil.which('convert')
+            if os.name == 'nt':
+                # Windows：System32 自带 convert.exe（FAT->NTFS 工具），绝不能当 ImageMagick 用
+                self.converter = shutil.which('magick')
+            else:
+                self.converter = shutil.which('magick') or shutil.which('convert')
         self.wmf_failed = 0
         self.rgb_converted = 0   # 非 RGB 位图被压平成 RGB 的张数
         self.rgb_failed = 0      # 想压平但失败的张数（缺 Pillow 等）
 
-    def _convert_wmf(self, data, key):
-        if not self.converter:
-            return None
-        with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / 'f.wmf'
-            dst = Path(td) / 'f.png'
-            src.write_bytes(data)
-            cmd = [self.converter, '-density', str(self.cfg.get('formula_density', 300)),
-                   str(src), '-background', 'white', '-alpha', 'remove', str(dst)]
-            try:
-                r = subprocess.run(cmd, capture_output=True, timeout=30)
-                if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
-                    return dst.read_bytes()
-            except Exception:
-                pass
+    def _convert_wmf(self, data):
+        """WMF/EMF -> PNG bytes。优先 ImageMagick（渲染质量好），
+        没装/失败再退回 Pillow（Windows 原生 GDI 渲染，零外部依赖）；
+        两条路都失败计 wmf_failed。转换确定性输出，重复跑直接覆写同名文件。"""
+        if self.converter:
+            with tempfile.TemporaryDirectory() as td:
+                src = Path(td) / 'f.wmf'
+                dst = Path(td) / 'f.png'
+                src.write_bytes(data)
+                cmd = [self.converter, '-density', str(self.cfg.get('formula_density', 300)),
+                       str(src), '-background', 'white', '-alpha', 'remove', str(dst)]
+                try:
+                    r = subprocess.run(cmd, capture_output=True, timeout=30)
+                    if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+                        return dst.read_bytes()
+                except Exception:
+                    pass
+        png = self._convert_wmf_pil(data)
+        if png:
+            return png
         self.wmf_failed += 1
         return None
+
+    def _convert_wmf_pil(self, data):
+        try:
+            from PIL import Image
+            import io
+        except ImportError:
+            return None
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load(dpi=self.cfg.get('formula_density', 300))
+            out = self._to_rgb_png(im)
+            return out or None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _to_rgb_png(im):
+        """PIL Image -> RGB PNG bytes（alpha 合成到白底，调色板/灰度转真彩）。"""
+        import io
+        if im.mode != 'RGB':
+            from PIL import Image
+            if im.mode in ('RGBA', 'LA') or (im.mode == 'P' and 'transparency' in im.info):
+                im = im.convert('RGBA')
+                bg = Image.new('RGB', im.size, (255, 255, 255))
+                bg.paste(im, mask=im.getchannel('A'))
+                im = bg
+            else:
+                im = im.convert('RGB')
+        buf = io.BytesIO()
+        im.save(buf, format='PNG', optimize=True)
+        return buf.getvalue()
 
     def _flatten_rgb(self, data):
         """非 RGB 位图统一压平成 RGB（去 alpha/调色板/灰度，alpha 合成到白底）。
@@ -190,16 +230,7 @@ class AssetStore:
             im.load()
             if im.mode == 'RGB':
                 return data, 'noop'
-            if im.mode in ('RGBA', 'LA') or (im.mode == 'P' and 'transparency' in im.info):
-                im = im.convert('RGBA')
-                bg = Image.new('RGB', im.size, (255, 255, 255))
-                bg.paste(im, mask=im.getchannel('A'))
-                im = bg
-            else:
-                im = im.convert('RGB')
-            buf = io.BytesIO()
-            im.save(buf, format='PNG', optimize=True)
-            return buf.getvalue(), 'converted'
+            return self._to_rgb_png(im), 'converted'
         except Exception:
             return data, 'failed'
 
@@ -212,16 +243,11 @@ class AssetStore:
         ext = ext.lower()
         note = None
         if kind == 'formula' and ext in ('.wmf', '.emf'):
-            cached = self.dir / (raw_key + '.png')
-            if cached.exists():          # 重复跑 / 批量跑时直接复用，不再启动转换器
-                data, ext = cached.read_bytes(), '.png'
+            png = self._convert_wmf(data)
+            if png:
+                data, ext = png, '.png'
             else:
-                png = self._convert_wmf(data, raw_key)
-                if png:
-                    cached.write_bytes(png)   # 转换缓存仍按 WMF 原始内容 hash 命名
-                    data, ext = png, '.png'
-                else:
-                    note = 'WMF 未转换，App 端需自行渲染或跑一次批量转换'
+                note = 'WMF 未转换，App 端需自行渲染或跑一次批量转换'
         if ext == '.png':
             data, action = self._flatten_rgb(data)
             if action == 'converted':
