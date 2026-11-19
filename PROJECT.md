@@ -16,7 +16,9 @@ LearnApp/            仓库根
 │       └── ...
 ├── question_parser/ Python 题库解析脚本
 │   ├── parse_docx.py              docx → questions.jsonl（HTML 结构化，旧方案）
-│   └── parse_sw.py                docx → 每题/每答案图片 + App 导入 zip（新方案，Word→PDF→图）
+│   ├── parse_sw.py                docx → 每题/每答案图片 + App 导入 zip（新方案，Word→PDF→图）
+│   ├── run.bat                    批量入口：doc\*.doc* → output\*.zip
+│   └── 方案交接-图片模式.md        图片方案交接文档（链路/对接点/TODO）
 └── readme           原始说明（new project）
 ```
 
