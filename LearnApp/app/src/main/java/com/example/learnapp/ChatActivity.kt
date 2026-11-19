@@ -148,7 +148,11 @@ class ChatActivity : AppCompatActivity() {
     private fun showAnswer() {
         val id = currentQid ?: return
         val q = session.questions.firstOrNull { it.id == id } ?: return
-        val html = "<b>【答案】</b>${q.answerHtml}<br><b>【解析】</b>${q.explanationHtml}"
+        // 图片模式题库 explanation_html 为空，不再输出空【解析】标题
+        val html = buildString {
+            append("<b>【答案】</b>").append(q.answerHtml)
+            if (q.explanationHtml.isNotBlank()) append("<br><b>【解析】</b>").append(q.explanationHtml)
+        }
         msgs.add(Msg(KIND_BOT_A, html = html, botAvatar = botAvatarRes))
         answerMsgPos = msgs.size - 1
         adapter.notifyItemInserted(msgs.size - 1); scrollEnd()

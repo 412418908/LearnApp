@@ -15,7 +15,8 @@ data class Question(
     val stemHtml: String,
     val optionsHtml: List<String>,
     val answerHtml: String,
-    val explanationHtml: String
+    val explanationHtml: String,
+    val preview: String = ""      // 列表页预览文本（图片模式题库由解析器提供）
 )
 
 /** 每题的答题状态 */
@@ -248,7 +249,8 @@ object SessionManager {
                             (0 until arr.length()).map { arr.optString(it) }
                         } ?: emptyList()),
                         answerHtml = o.optString("answer_html"),
-                        explanationHtml = o.optString("explanation_html")
+                        explanationHtml = o.optString("explanation_html"),
+                        preview = o.optString("preview")
                     )
                 } catch (_: Exception) { null }
             }

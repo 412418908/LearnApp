@@ -126,12 +126,15 @@ class QuestionListActivity : AppCompatActivity() {
         override fun onBindViewHolder(h: QuestionViewHolder, pos: Int) {
             val q = visibleQuestions[pos]
             h.index.text = "${session.questions.indexOf(q) + 1}"
-            val plain = android.text.Html.fromHtml(
-                q.stemHtml.replace(Regex("<img[^>]*>"), "［图］"),
-                android.text.Html.FROM_HTML_MODE_LEGACY
-            ).toString().trim()
-                .replace(Regex("\\s+"), " ")   // 合并多空白
-                .trim('。', '.', '?', '？')    // 末尾标点去掉让列表更简洁
+            // 图片模式题库：stem_html 只有一个 <img>，用解析器写出的 preview 纯文本做标题
+            val plain = q.preview.ifBlank {
+                android.text.Html.fromHtml(
+                    q.stemHtml.replace(Regex("<img[^>]*>"), "［图］"),
+                    android.text.Html.FROM_HTML_MODE_LEGACY
+                ).toString().trim()
+                    .replace(Regex("\\s+"), " ")   // 合并多空白
+                    .trim('。', '.', '?', '？')    // 末尾标点去掉让列表更简洁
+            }
             val title = if (plain.length > 42) plain.substring(0, 42) + "…" else plain
             h.title.text = title.ifBlank { "第 ${q.number} 题" }
             h.subtitle.text = q.section

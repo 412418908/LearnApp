@@ -26,6 +26,9 @@ private const val FORMULA_COLOR = 0xFF333333.toInt()
 /** 公式图显示缩放（相对解码位图尺寸） */
 private const val FORMULA_SCALE = 0.4f
 
+/** 题目/答案图片透明度：40%（0-255 的 alpha 值；Drawable.alpha 与 ImageSpan 组合在部分机型会渲染成空白，故烘焙进像素） */
+private const val IMAGE_ALPHA_40 = 102
+
 /** 决定图片磁盘路径（兼容多种 zip 结构） */
 private fun resolveImageFile(sessionDir: File, src: String): File? {
     val clean = src.trim().removePrefix("./").removePrefix("/")
@@ -138,7 +141,7 @@ object HtmlRender {
                             if (it !== bmp) bmp.recycle()
                         }
                     } else bmp
-                    // 公式图：着色 #333 + 缩到 40%；普通图：维持 60% 透明度
+                    // 公式图：着色 #333 + 缩到 40%；普通图：40% 透明度
                     val out = if (m.value.contains("q-formula")) tintFormulaBitmap(finalBmp)
                               else fadeBitmap(finalBmp)
                     val d = android.graphics.drawable.BitmapDrawable(ctx.resources, out).apply {
@@ -165,11 +168,11 @@ object HtmlRender {
         return sb
     }
 
-    /** 普通图片：60% 透明度烘焙进像素（Drawable.alpha 与 ImageSpan 组合在部分机型会渲染成空白，勿用） */
+    /** 普通图片：40% 透明度烘焙进像素（Drawable.alpha 与 ImageSpan 组合在部分机型会渲染成空白，勿用） */
     private fun fadeBitmap(src: Bitmap): Bitmap {
         val faded = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         android.graphics.Canvas(faded).drawBitmap(
-            src, 0f, 0f, android.graphics.Paint().apply { alpha = 153 })
+            src, 0f, 0f, android.graphics.Paint().apply { alpha = IMAGE_ALPHA_40 })
         if (faded !== src) src.recycle()
         return faded
     }
