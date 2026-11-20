@@ -22,16 +22,17 @@ class ChatActivity : AppCompatActivity() {
 
     private var currentQid: String? = null
     private val queue = ArrayDeque<String>()
-    private var botAvatarRes = R.drawable.avatar_1   // 当前 bot 头像
-    private var answerMsgPos = -1                    // 当前"答案"气泡在 msgs 里的位置（双击进入下一题）
+    private var currentMember = MEMBERS.first()     // 当前发题成员（昵称 + 头像）
+    private var answerMsgPos = -1                   // 当前"答案"气泡在 msgs 里的位置（双击进入下一题）
 
     // 消息类型
     data class Msg(
-        val kind: Int,           // 0 bot题 1 bot答案 2 用户 3 系统 4 中间提示
+        val kind: Int,           // 0 bot题 1 bot答案 2 用户 3 系统 4 中间提示 5 bot聊天
         val text: String? = null,
         val html: String? = null,
         val qid: String? = null,
-        val botAvatar: Int = R.drawable.avatar_1
+        val botAvatar: Int = R.drawable.avatar_1,
+        val name: String = "太上老君"
     )
 
     private companion object {
@@ -39,6 +40,20 @@ class ChatActivity : AppCompatActivity() {
         const val KIND_BOT_A = 1
         const val KIND_SYS = 3
         const val KIND_CENTER = 4
+        const val KIND_BOT_TEXT = 5
+
+        // 群成员（昵称 + 头像）
+        val MEMBERS = listOf(
+            "太上老君" to R.drawable.avatar_1,
+            "齐天大圣" to R.drawable.avatar_2,
+            "东海龙王" to R.drawable.avatar_3,
+            "托塔天王" to R.drawable.avatar_4,
+            "二郎真君" to R.drawable.avatar_5,
+            "南极仙翁" to R.drawable.avatar_6,
+            "镇元大仙" to R.drawable.avatar_7,
+            "赤脚大仙" to R.drawable.avatar_8,
+            "太白金星" to R.drawable.avatar_9
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,7 +103,7 @@ class ChatActivity : AppCompatActivity() {
         }
         queue.addAll(ids)
 
-        botAvatarRes = randomBotAvatar()
+        currentMember = randomMember()
         nextQuestion()
     }
 
@@ -130,7 +145,7 @@ class ChatActivity : AppCompatActivity() {
         val id = queue.pollFirst() ?: return
         currentQid = id
         val q = session.questions.firstOrNull { it.id == id } ?: return
-        botAvatarRes = randomBotAvatar()
+        currentMember = randomMember()
         val idx = session.questions.indexOf(q) + 1
         val status = session.statusOf(id)
         val tag = if (status.errorCount > 0) "（候选 · 已错${status.errorCount}次）" else ""
@@ -139,7 +154,7 @@ class ChatActivity : AppCompatActivity() {
             append(q.stemHtml)
             q.optionsHtml.forEach { append("<br>$it") }
         }
-        msgs.add(Msg(KIND_BOT_Q, html = html, qid = id, botAvatar = botAvatarRes))
+        msgs.add(Msg(KIND_BOT_Q, html = html, qid = id, botAvatar = currentMember.second, name = currentMember.first))
         adapter.notifyItemInserted(msgs.size - 1)
         // 新题目顶部对齐，便于从上往下阅读
         rv.post { rv.scrollToPosition(msgs.size - 1) }
@@ -153,8 +168,14 @@ class ChatActivity : AppCompatActivity() {
             append("<b>【答案】</b>").append(q.answerHtml)
             if (q.explanationHtml.isNotBlank()) append("<br><b>【解析】</b>").append(q.explanationHtml)
         }
-        msgs.add(Msg(KIND_BOT_A, html = html, botAvatar = botAvatarRes))
+        msgs.add(Msg(KIND_BOT_A, html = html, botAvatar = currentMember.second, name = currentMember.first))
         answerMsgPos = msgs.size - 1
+        adapter.notifyItemInserted(msgs.size - 1); scrollEnd()
+    }
+
+    private fun simulateAgree() {
+        val (name, avatar) = MEMBERS.random()
+        msgs.add(Msg(KIND_BOT_TEXT, text = "同意", botAvatar = avatar, name = name))
         adapter.notifyItemInserted(msgs.size - 1); scrollEnd()
     }
 
@@ -182,14 +203,7 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
-    private fun randomBotAvatar(): Int {
-        val avatars = listOf(
-            R.drawable.avatar_1, R.drawable.avatar_2, R.drawable.avatar_3,
-            R.drawable.avatar_4, R.drawable.avatar_5, R.drawable.avatar_6,
-            R.drawable.avatar_7, R.drawable.avatar_8, R.drawable.avatar_9
-        )
-        return avatars.random()
-    }
+    private fun randomMember(): Pair<String, Int> = MEMBERS.random()
 
     inner class MsgAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         private val TYPE_BOT = 0
@@ -199,7 +213,7 @@ class ChatActivity : AppCompatActivity() {
         override fun getItemViewType(pos: Int): Int {
             val m = msgs[pos]
             return when (m.kind) {
-                KIND_BOT_Q, KIND_BOT_A -> TYPE_BOT
+                KIND_BOT_Q, KIND_BOT_A, KIND_BOT_TEXT -> TYPE_BOT
                 KIND_SYS, KIND_CENTER -> TYPE_CENTER
                 else -> TYPE_USER
             }
@@ -229,6 +243,10 @@ class ChatActivity : AppCompatActivity() {
             when (h) {
                 is BotVH -> {
                     h.avatar.setImageResource(m.botAvatar)
+                    h.name.text = m.name
+                    // 聊天消息用正常字号（12sp，大于昵称 11sp），题目/答案保持小字号 8sp
+                    val sizeRes = if (m.kind == KIND_BOT_TEXT) R.dimen.chat_text else R.dimen.chat_content_text
+                    h.tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, resources.getDimension(sizeRes))
                     if (m.html != null) HtmlRender.render(this@ChatActivity, m.html, session.dir, h.tv)
                     else h.tv.text = m.text
                     // 双击题目 → 出答案；双击答案 → 归档并进入下一题
@@ -242,10 +260,12 @@ class ChatActivity : AppCompatActivity() {
                     // 同时挂在 tv（正文）和 root（气泡 padding 区）
                     h.tv.setOnTouchListener(g)
                     h.root.setOnTouchListener(g)
+                    h.avatar.setOnTouchListener(DoubleTapGesture({ true }) { simulateAgree() })
                 }
                 is UserVH -> {
                     h.avatar.setImageResource(R.drawable.my_avatar)
                     h.tv.text = m.text
+                    h.avatar.setOnTouchListener(DoubleTapGesture({ true }) { simulateAgree() })
                 }
                 is CenterVH -> {
                     h.tv.text = m.text
@@ -256,6 +276,7 @@ class ChatActivity : AppCompatActivity() {
         inner class BotVH(v: View) : RecyclerView.ViewHolder(v) {
             val root = v
             val avatar: ImageView = v.findViewById(R.id.ivAvatar)
+            val name: TextView = v.findViewById(R.id.nameLabel)
             val tv: TextView = v.findViewById(R.id.tvBubble)
         }
         inner class UserVH(v: View) : RecyclerView.ViewHolder(v) {
