@@ -150,7 +150,7 @@ class ChatActivity : AppCompatActivity() {
         val status = session.statusOf(id)
         val tag = if (status.errorCount > 0) "（候选 · 已错${status.errorCount}次）" else ""
         val html = buildString {
-            append("<b>【${idx}/${session.questions.size}】${q.section} 第${q.number}题</b>$tag")
+            append("<b>【${idx}/${session.questions.size}】${q.section}</b>$tag")
             append(q.stemHtml)
             q.optionsHtml.forEach { append("<br>$it") }
         }
