@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">刷题聊天</string>
+    <string name="chat_title">南京江北高中家校群</string>
 </resources>
